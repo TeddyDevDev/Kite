@@ -3,7 +3,8 @@
 //! - Credenciales: se leen del `lockfile` que el propio cliente escribe en su carpeta.
 //! - Eventos: WebSocket de la LCU (sin sondeo; el hilo duerme mientras no pase nada).
 //! - Nunca se lee memoria, no se inyecta nada y no se tocan archivos del juego.
-//! - En champ select solo se lee TU celda. Nunca nombres/PUUID de otros jugadores.
+//! - En champ select, de los demás solo se lee el CAMPEÓN de cada casilla (y la línea asignada
+//!   de tus aliados, que el cliente ya enseña). Nunca nombres, PUUID ni ids de otros jugadores.
 
 use std::{
     collections::HashMap,
@@ -66,6 +67,8 @@ pub enum Event {
     /// Pedir la build de OP.GG para este campeón (None = limpiar)
     BuildFor(Option<BuildRequest>),
     Notice(String),
+    /// Campeones visibles en la selección (vacío = fuera de la selección: se limpia el panel)
+    Draft(crate::draft::Picks),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -616,6 +619,7 @@ pub fn run(shared: Arc<Shared>, mut emit: impl FnMut(Event)) -> ! {
 #[derive(Default)]
 struct DraftState {
     shown_for: Option<(i64, String)>, // build pedida para (campeón, línea)
+    picks: Option<crate::draft::Picks>, // último draft enviado a la ventana
 }
 
 fn session(
@@ -728,6 +732,10 @@ fn on_phase(
 ) {
     crate::klog!("fase: {phase}");
     shared.in_champ_select.store(phase == "ChampSelect", Ordering::Relaxed);
+    // Fuera de la selección (también en partida) el panel de draft desaparece
+    if phase != "ChampSelect" && draft.picks.take().is_some_and(|p| !p.is_empty()) {
+        emit(Event::Draft(crate::draft::Picks::default()));
+    }
     match phase {
         "ChampSelect" => {}
         "GameStart" | "InProgress" | "Reconnect" => {
@@ -792,6 +800,13 @@ fn on_champ_select(
     draft: &mut DraftState,
     emit: &mut impl FnMut(Event),
 ) {
+    // Panel de draft: solo campeones (nunca jugadores); se envía cuando cambia algo
+    let picks = draft_picks(session, data);
+    if draft.picks.as_ref() != Some(&picks) {
+        draft.picks = Some(picks.clone());
+        emit(Event::Draft(picks));
+    }
+
     let Some(me) = my_selection(session) else { return };
     let champion = GameData::name(&data.champions, me.champion_id);
     let position_label = position_es(&me.position);
@@ -828,6 +843,40 @@ fn on_champ_select(
         }
     }
     let _ = client;
+}
+
+/// Campeones de la selección. De cada casilla solo se lee `cellId` (la posición en la lista),
+/// `championId` / `championPickIntent` y, en tu equipo, `assignedPosition`.
+/// Nada de `summonerId`, `puuid`, `gameName` ni similares.
+fn draft_picks(session: &Value, data: &GameData) -> crate::draft::Picks {
+    use crate::draft::{Pick, Picks};
+    let my_cell = session["localPlayerCellId"].as_i64();
+    let pick = |p: &Value, with_intent: bool, with_role: bool| -> Option<Pick> {
+        let id = p["championId"].as_i64().filter(|id| *id > 0).or_else(|| {
+            with_intent.then(|| p["championPickIntent"].as_i64().filter(|id| *id > 0)).flatten()
+        })?;
+        Some(Pick {
+            cell: p["cellId"].as_i64().unwrap_or(0),
+            champion_id: id,
+            name: GameData::name(&data.champions, id),
+            alias: data.aliases.get(&id).cloned().unwrap_or_default(),
+            role: if with_role { p["assignedPosition"].as_str().unwrap_or("").to_string() } else { String::new() },
+        })
+    };
+    let team = |k: &str| session[k].as_array().cloned().unwrap_or_default();
+    let mine = team("myTeam");
+    let me = mine.iter().find(|p| p["cellId"].as_i64() == my_cell && my_cell.is_some());
+    let my_pick = me.and_then(|p| pick(p, true, false)).unwrap_or_default();
+    Picks {
+        my_role: me.and_then(|p| p["assignedPosition"].as_str()).unwrap_or("").to_string(),
+        my_champion: my_pick.champion_id,
+        my_name: my_pick.name,
+        my_alias: my_pick.alias,
+        // Aliados: lo que el cliente enseña (también lo que tienen marcado sin bloquear)
+        allies: mine.iter().filter(|p| p["cellId"].as_i64() != my_cell).filter_map(|p| pick(p, true, true)).collect(),
+        // Rivales: solo campeones ya visibles en el cliente
+        enemies: team("theirTeam").iter().filter_map(|p| pick(p, false, false)).collect(),
+    }
 }
 
 struct MySelection {
@@ -927,6 +976,33 @@ mod tests {
         let mut s = vec![11, 4];
         flash_on_right(&mut s);
         assert_eq!(s, vec![11, 4]);
+    }
+
+    #[test]
+    fn draft_solo_campeones() {
+        let data = GameData {
+            champions: [(103, "Ahri".to_string()), (99, "Lux".to_string()), (54, "Malphite".to_string())].into(),
+            aliases: HashMap::new(),
+        };
+        let s = json!({
+            "localPlayerCellId": 2,
+            "myTeam": [
+                {"cellId": 2, "championId": 0, "championPickIntent": 103, "assignedPosition": "middle", "summonerId": 1},
+                {"cellId": 0, "championId": 54, "assignedPosition": "top", "summonerId": 2, "puuid": "x"}
+            ],
+            "theirTeam": [
+                {"cellId": 5, "championId": 99},
+                {"cellId": 6, "championId": 0, "championPickIntent": 7}
+            ]
+        });
+        let p = draft_picks(&s, &data);
+        assert_eq!(p.my_role, "middle");
+        assert_eq!(p.my_champion, 103);
+        assert_eq!(p.allies.len(), 1);
+        assert_eq!((p.allies[0].name.as_str(), p.allies[0].role.as_str()), ("Malphite", "top"));
+        // Del rival solo cuentan los campeones visibles (nada de lo que tienen marcado)
+        assert_eq!(p.enemies.len(), 1);
+        assert_eq!((p.enemies[0].cell, p.enemies[0].champion_id), (5, 99));
     }
 
     #[test]

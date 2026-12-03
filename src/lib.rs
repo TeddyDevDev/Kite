@@ -8,6 +8,7 @@ macro_rules! klog {
 
 pub mod config;
 pub mod ddragon;
+pub mod draft;
 pub mod lcu;
 pub mod opgg;
 pub mod stats;

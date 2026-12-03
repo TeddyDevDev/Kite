@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use kite::{config, ddragon, lcu, stats};
+use kite::{config, ddragon, draft, lcu, stats};
 use serde_json::Value;
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
@@ -497,6 +497,335 @@ fn clear_art(app: &AppWindow) {
     app.set_splash(Image::default());
 }
 
+// ---------------------------------------------------------------------------
+// Draft: duelo de línea, mejores picks y sinergias (solo en la selección de campeones)
+// ---------------------------------------------------------------------------
+
+struct DraftCtl {
+    /// Lo que se ve ahora en la selección (solo campeones)
+    picks: Mutex<draft::Picks>,
+    /// Líneas de rivales puestas a mano: casilla -> línea. Se mantienen aunque cambien de campeón.
+    fixed: Mutex<HashMap<i64, String>>,
+    /// Último reparto de líneas calculado (para los intercambios al cambiar una a mano)
+    roles: Mutex<HashMap<i64, String>>,
+    /// Descarta cálculos viejos si cambia algo mientras tanto
+    gen: AtomicU64,
+}
+
+fn draft_ctl() -> &'static DraftCtl {
+    static CTL: OnceLock<DraftCtl> = OnceLock::new();
+    CTL.get_or_init(|| DraftCtl {
+        picks: Mutex::new(draft::Picks::default()),
+        fixed: Mutex::new(HashMap::new()),
+        roles: Mutex::new(HashMap::new()),
+        gen: AtomicU64::new(0),
+    })
+}
+
+static CHAMP_ICONS: OnceLock<Mutex<HashMap<i64, Pixels>>> = OnceLock::new();
+
+/// Retrato del campeón (del propio cliente), reducido a 48 px.
+fn champ_icon(client: Option<&lcu::Client>, id: i64) -> Pixels {
+    let cache = CHAMP_ICONS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(px) = cache.lock().unwrap().get(&id) {
+        return px.clone();
+    }
+    let px = client?
+        .get_bytes(&format!("/lol-game-data/assets/v1/champion-icons/{id}.png"))
+        .and_then(|b| ddragon::decode_png_bytes(&b))
+        .map(|px| shrink(px, 48));
+    if px.is_some() {
+        cache.lock().unwrap().insert(id, px.clone());
+    }
+    px
+}
+
+/// Reduce un icono RGBA (vecino más próximo): menos memoria para iconos pequeños.
+fn shrink((w, h, rgba): (u32, u32, Vec<u8>), max: u32) -> (u32, u32, Vec<u8>) {
+    if w <= max && h <= max {
+        return (w, h, rgba);
+    }
+    let (nw, nh) = (max, (h * max / w).max(1));
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    for y in 0..nh {
+        for x in 0..nw {
+            let i = (((y * h / nh) * w + x * w / nw) * 4) as usize;
+            out.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    (nw, nh, out)
+}
+
+fn role_short(pos: &str) -> &'static str {
+    match pos {
+        "top" => "TOP",
+        "jungle" => "JG",
+        "middle" => "MID",
+        "bottom" => "ADC",
+        "utility" => "SUP",
+        _ => "",
+    }
+}
+
+fn pct(x: f64) -> String {
+    format!("{:.0}%", x * 100.0)
+}
+
+fn good(wr: f64) -> i32 {
+    if wr >= 0.515 {
+        1
+    } else if wr <= 0.485 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Lo calculado para el panel (con píxeles en vez de `Image`, que no se puede pasar entre hilos).
+#[derive(Default)]
+struct DraftData {
+    role_hint: String,
+    lane_title: String,
+    lane_text: String,
+    lane_good: i32,
+    best_label: String,
+    best: Vec<(Pixels, String, String, i32)>,
+    avoid: Vec<(Pixels, String, String, i32)>,
+    team: Vec<(Pixels, String, String, i32)>,
+    enemies: Vec<(i64, Pixels, String, String, bool, bool)>, // casilla, icono, nombre, línea, a mano, rival de línea
+    allies: Vec<(Pixels, String, String, String, i32)>,      // icono, nombre, línea, sinergia, color
+}
+
+fn compute_draft(
+    picks: &draft::Picks,
+    my_role: &str,
+    fetch: bool,
+    client: Option<&lcu::Client>,
+    alive: &dyn Fn() -> bool,
+) -> Option<DraftData> {
+    use kite::opgg::{cached, champion_data, ChampData, Lane};
+    let get = |id: i64, name: &str, alias: &str, pos: &str| -> Option<ChampData> {
+        if fetch && alive() {
+            champion_data(Lane::Draft, id, name, alias, pos, None).ok()
+        } else {
+            cached(id, pos, None).map(|(d, _)| d)
+        }
+    };
+
+    // 1) Línea de cada rival: la más habitual de su campeón, salvo las que pongas tú
+    let enemy_data: Vec<Option<ChampData>> = picks.enemies.iter().map(|e| get(e.champion_id, &e.name, &e.alias, "")).collect();
+    if !alive() {
+        return None;
+    }
+    let cells: Vec<(i64, Vec<(String, f64)>)> = picks
+        .enemies
+        .iter()
+        .zip(&enemy_data)
+        .map(|(e, d)| {
+            let mut rates = d.as_ref().map(|d| d.role_rates.clone()).unwrap_or_default();
+            if rates.is_empty() {
+                if let Some(pos) = d.as_ref().map(|d| d.position.clone()).filter(|p| !p.is_empty()) {
+                    rates.push((pos, 1.0));
+                }
+            }
+            (e.cell, rates)
+        })
+        .collect();
+    let ctl = draft_ctl();
+    let fixed = {
+        // Las casillas que ya no existen se olvidan
+        let mut f = ctl.fixed.lock().unwrap();
+        f.retain(|c, _| picks.enemies.iter().any(|e| e.cell == *c));
+        f.clone()
+    };
+    let roles = draft::assign_roles(&cells, &fixed);
+    *ctl.roles.lock().unwrap() = roles.clone();
+
+    // 2) Datos de tu campeón, del rival de tu línea (en tu línea) y de tus aliados (en la suya)
+    let laner = (!my_role.is_empty())
+        .then(|| picks.enemies.iter().find(|e| roles.get(&e.cell).map(String::as_str) == Some(my_role)))
+        .flatten();
+    let laner_data = laner.and_then(|l| get(l.champion_id, &l.name, &l.alias, my_role));
+    let me_data = (picks.my_champion > 0).then(|| get(picks.my_champion, &picks.my_name, &picks.my_alias, my_role)).flatten();
+    let ally_data: Vec<Option<ChampData>> = picks.allies.iter().map(|a| get(a.champion_id, &a.name, &a.alias, &a.role)).collect();
+    if !alive() {
+        return None;
+    }
+
+    let taken: Vec<i64> = picks.allies.iter().chain(&picks.enemies).map(|p| p.champion_id).collect();
+    let icon = |id: i64| champ_icon(client, id);
+    let rows = |v: Vec<draft::Line>, n: usize| {
+        v.into_iter()
+            .take(n)
+            .map(|l| (icon(l.champion_id), l.name.clone(), pct(l.win_rate), good(l.win_rate)))
+            .collect::<Vec<_>>()
+    };
+
+    let mut out = DraftData::default();
+    if my_role.is_empty() {
+        out.role_hint = if picks.enemies.is_empty() {
+            String::new()
+        } else {
+            "Elige tu línea (arriba) para ver tu rival y los mejores picks".into()
+        };
+    }
+
+    // Duelo de línea
+    if let Some(l) = laner {
+        if picks.my_champion > 0 {
+            out.lane_title = format!("TU DUELO · {}", role_short(my_role));
+            match draft::lane_matchup(me_data.as_ref(), picks.my_champion, laner_data.as_ref(), l.champion_id) {
+                Some((wr, games)) => {
+                    out.lane_text = format!(
+                        "Contra {}: {} de victorias ({games} partidas) · {}",
+                        l.name,
+                        pct(wr),
+                        match good(wr) {
+                            1 => "duelo favorable",
+                            -1 => "duelo difícil",
+                            _ => "duelo igualado",
+                        }
+                    );
+                    out.lane_good = good(wr);
+                }
+                None => {
+                    out.lane_text = format!("Contra {}: duelo sin ventaja clara (OP.GG solo marca los más desiguales)", l.name);
+                }
+            }
+        }
+        if let Some(d) = &laner_data {
+            out.best_label = format!("MEJOR CONTRA {}", l.name.to_uppercase());
+            out.best = rows(draft::best_against(d, &taken), 4);
+            out.avoid = rows(draft::worst_against(d, &taken), 3);
+        }
+    } else if !my_role.is_empty() && !picks.enemies.is_empty() {
+        out.lane_title = format!("TU DUELO · {}", role_short(my_role));
+        out.lane_text = "Tu rival de línea aún no ha elegido (o cámbiale la línea a un rival abajo)".into();
+    }
+
+    // Con tu equipo
+    if !my_role.is_empty() {
+        let allies_ok: Vec<&ChampData> = ally_data.iter().flatten().collect();
+        out.team = rows(draft::with_team(&allies_ok, my_role, &taken), 4);
+    }
+
+    out.enemies = picks
+        .enemies
+        .iter()
+        .map(|e| {
+            let role = roles.get(&e.cell).cloned().unwrap_or_default();
+            let is_laner = laner.is_some_and(|l| l.cell == e.cell);
+            (e.cell, icon(e.champion_id), e.name.clone(), role, fixed.contains_key(&e.cell), is_laner)
+        })
+        .collect();
+    out.allies = picks
+        .allies
+        .iter()
+        .zip(&ally_data)
+        .map(|(a, d)| {
+            let syn = (picks.my_champion > 0)
+                .then(|| draft::synergy_with(me_data.as_ref(), picks.my_champion, d.as_ref(), a.champion_id, &a.role))
+                .flatten();
+            (
+                icon(a.champion_id),
+                a.name.clone(),
+                role_short(&a.role).to_string(),
+                syn.map(|s| format!("Sinergia {}", pct(s))).unwrap_or_default(),
+                syn.map(good).unwrap_or(0),
+            )
+        })
+        .collect();
+    Some(out)
+}
+
+fn pixels_image(px: &Pixels) -> Image {
+    px.as_ref().map(rgba_image).unwrap_or_default()
+}
+
+fn apply_draft(app: &AppWindow, d: DraftData) {
+    let pick_rows = |v: &[(Pixels, String, String, i32)]| {
+        model(
+            v.iter()
+                .map(|(px, name, label, g)| PickRow { icon: pixels_image(px), name: name.into(), label: label.into(), good: *g })
+                .collect(),
+        )
+    };
+    app.set_draft_role_hint(d.role_hint.into());
+    app.set_lane_title(d.lane_title.into());
+    app.set_lane_text(d.lane_text.into());
+    app.set_lane_good(d.lane_good);
+    app.set_best_label(d.best_label.into());
+    app.set_best_picks(pick_rows(&d.best));
+    app.set_avoid_picks(pick_rows(&d.avoid));
+    app.set_team_picks(pick_rows(&d.team));
+    app.set_draft_enemies(model(
+        d.enemies
+            .iter()
+            .map(|(cell, px, name, role, manual, laner)| EnemyRow {
+                cell: *cell as i32,
+                icon: pixels_image(px),
+                name: name.into(),
+                role: role.into(),
+                manual: *manual,
+                laner: *laner,
+            })
+            .collect(),
+    ));
+    app.set_draft_allies(model(
+        d.allies
+            .iter()
+            .map(|(px, name, role, tag, g)| AllyRow {
+                icon: pixels_image(px),
+                name: name.into(),
+                role: role.into(),
+                tag: tag.into(),
+                good: *g,
+            })
+            .collect(),
+    ));
+    // En modos sin líneas (ARAM...) no hay nada útil que enseñar
+    let useful = !d.enemies.is_empty() || !d.team.is_empty() || d.allies.iter().any(|a| !a.3.is_empty());
+    app.set_draft_active(useful);
+}
+
+/// Recalcula el panel en un hilo aparte: primero con lo que haya en caché (al instante)
+/// y después con lo que falte de OP.GG.
+fn spawn_draft(shared: &Arc<lcu::Shared>, weak: &slint::Weak<AppWindow>) {
+    let ctl = draft_ctl();
+    let my_gen = ctl.gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let picks = ctl.picks.lock().unwrap().clone();
+    let weak = weak.clone();
+    if picks.allies.is_empty() && picks.enemies.is_empty() {
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            if draft_ctl().gen.load(Ordering::SeqCst) == my_gen {
+                app.set_draft_active(false);
+            }
+        });
+        return;
+    }
+    // Tu línea: la que enseña Kite arriba (puedes cambiarla) o, si no, la asignada
+    let shown = shared.last_request.lock().unwrap().as_ref().map(|r| r.position.clone()).unwrap_or_default();
+    let my_role = if shown.is_empty() { picks.my_role.clone() } else { shown };
+    let client = shared.client.lock().unwrap().clone();
+    std::thread::spawn(move || {
+        let alive = || draft_ctl().gen.load(Ordering::SeqCst) == my_gen;
+        // Sin línea asignada (normales a ciegas): la principal de tu campeón, como la build
+        let my_role = if my_role.is_empty() && picks.my_champion > 0 {
+            kite::opgg::cached(picks.my_champion, "", None).map(|(d, _)| d.position).unwrap_or_default()
+        } else {
+            my_role
+        };
+        for fetch in [false, true] {
+            let Some(data) = compute_draft(&picks, &my_role, fetch, client.as_ref(), &alive) else { return };
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if draft_ctl().gen.load(Ordering::SeqCst) == my_gen {
+                    apply_draft(&app, data);
+                }
+            });
+        }
+    });
+}
+
 fn set_notice(app: &AppWindow, msg: &str) {
     app.set_notice_error(msg.starts_with("No se pudieron"));
     app.set_notice(msg.into());
@@ -647,6 +976,20 @@ fn main() -> Result<(), slint::PlatformError> {
             // Si ya habías bloqueado, se reimportan las runas del nuevo rol
             *shared.imported_for.lock().unwrap() = None;
             spawn_build(Some(req), shared.clone(), weak.clone(), build_gen.clone());
+            // El panel de draft sigue a la línea que estás viendo
+            spawn_draft(&shared, &weak);
+        });
+    }
+
+    // Cambiar a mano la línea de un rival (Kite recoloca a los demás)
+    {
+        let shared = shared.clone();
+        let weak = app.as_weak();
+        app.on_set_enemy_role(move |cell, role| {
+            let ctl = draft_ctl();
+            let current = ctl.roles.lock().unwrap().clone();
+            draft::set_manual_role(&mut ctl.fixed.lock().unwrap(), &current, cell as i64, role.as_str());
+            spawn_draft(&shared, &weak);
         });
     }
 
@@ -658,6 +1001,20 @@ fn main() -> Result<(), slint::PlatformError> {
             if let lcu::Event::BuildFor(request) = event {
                 spawn_build(request, shared_ui.clone(), weak.clone(), build_gen.clone());
                 return;
+            }
+            if let lcu::Event::Draft(picks) = &event {
+                let ctl = draft_ctl();
+                if picks.is_empty() {
+                    ctl.fixed.lock().unwrap().clear();
+                }
+                *ctl.picks.lock().unwrap() = picks.clone();
+                spawn_draft(&shared_ui, &weak);
+                return;
+            }
+            if let lcu::Event::Disconnected = &event {
+                *draft_ctl().picks.lock().unwrap() = draft::Picks::default();
+                draft_ctl().fixed.lock().unwrap().clear();
+                spawn_draft(&shared_ui, &weak);
             }
             if let lcu::Event::MyPick { champion_id, .. } = &event {
                 load_champion_art(*champion_id, &shared_ui, &weak);
@@ -699,7 +1056,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 lcu::Event::Notice(msg) => set_notice(&app, &msg),
-                lcu::Event::BuildFor(_) => {}
+                lcu::Event::BuildFor(_) | lcu::Event::Draft(_) => {}
             });
         })
     });

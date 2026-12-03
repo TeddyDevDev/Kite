@@ -259,6 +259,16 @@ pub struct Matchup {
     pub play: i64,
 }
 
+/// Compañero con el que este campeón gana más (según OP.GG).
+#[derive(Clone, Debug, Default)]
+pub struct Synergy {
+    pub champion_id: i64,
+    pub name: String,
+    pub position: String, // formato LCU
+    pub win_rate: f64,
+    pub play: i64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChampData {
     pub champion_id: i64,
@@ -279,6 +289,10 @@ pub struct ChampData {
     pub runes: Option<Runes>,
     pub strong_against: Vec<Matchup>,
     pub weak_against: Vec<Matchup>,
+    /// Sinergias con aliados, de cualquier línea
+    pub synergies: Vec<Synergy>,
+    /// Porcentaje de partidas en cada línea (formato LCU), para adivinar el rol de los rivales
+    pub role_rates: Vec<(String, f64)>,
 }
 
 fn ids(v: &Value) -> Vec<i64> {
@@ -321,6 +335,23 @@ fn matchups(v: &Value) -> Vec<Matchup> {
                 champion_id: m["champion_id"].as_i64()?,
                 name: m["champion_name"].as_str().unwrap_or("").to_string(),
                 my_win_rate: m["my_win_rate"].as_f64().unwrap_or(0.0),
+                play: m["play"].as_i64().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+fn synergies(v: &Value) -> Vec<Synergy> {
+    ["top", "jungle", "adc", "support"]
+        .iter()
+        .filter_map(|k| v[*k].as_array())
+        .flatten()
+        .filter_map(|m| {
+            Some(Synergy {
+                champion_id: m["synergy_champion_id"].as_i64()?,
+                name: m["synergy_champion_name"].as_str().unwrap_or("").to_string(),
+                position: opgg_to_lcu_position(m["synergy_position"].as_str().unwrap_or("")),
+                win_rate: m["win_rate"].as_f64().unwrap_or(0.0),
                 play: m["play"].as_i64().unwrap_or(0),
             })
         })
@@ -413,6 +444,16 @@ pub fn extract(root: &Value) -> Option<ChampData> {
         runes: runes.filter(|r| r.perk_ids.len() == 9),
         strong_against: matchups(&d["strong_counters"]),
         weak_against: matchups(&d["weak_counters"]),
+        synergies: synergies(&d["synergies"]),
+        role_rates: d["summary"]["positions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let pos = opgg_to_lcu_position(p["name"].as_str()?);
+                (!pos.is_empty()).then(|| (pos, p["stats"]["role_rate"].as_f64().unwrap_or(0.0)))
+            })
+            .collect(),
     })
 }
 
@@ -451,12 +492,14 @@ pub fn name_candidates(name: &str, alias: &str) -> Vec<String> {
 
 const CACHE_HOURS: u64 = 12;
 
-/// Dos sesiones: una para lo que pides tú (prioridad) y otra para la precarga en segundo plano.
+/// Tres sesiones: lo que pides tú (prioridad), el panel de draft y la precarga en segundo plano.
 pub enum Lane {
     Interactive,
+    Draft,
     Prefetch,
 }
 static SESSION: std::sync::Mutex<Option<Mcp>> = std::sync::Mutex::new(None);
+static DRAFT_SESSION: std::sync::Mutex<Option<Mcp>> = std::sync::Mutex::new(None);
 static PREFETCH_SESSION: std::sync::Mutex<Option<Mcp>> = std::sync::Mutex::new(None);
 /// Si OP.GG rechaza la lista de campos una vez, no se vuelve a intentar (ahorra una consulta).
 static FIELDS_BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -477,6 +520,7 @@ fn cancelled(lane: &Lane, champion_id: i64) -> bool {
 fn slot(lane: &Lane) -> &'static std::sync::Mutex<Option<Mcp>> {
     match lane {
         Lane::Interactive => &SESSION,
+        Lane::Draft => &DRAFT_SESSION,
         Lane::Prefetch => &PREFETCH_SESSION,
     }
 }
@@ -529,7 +573,7 @@ fn remember_main_position(champion_id: i64, lcu_pos: &str) {
 }
 
 /// Solo los campos que usa Kite (respuesta más pequeña y rápida). OP.GG exige esta lista.
-const FIELDS: [&str; 20] = [
+const FIELDS: [&str; 24] = [
     "position",
     "data.summary.id",
     "data.summary.average_stats.{play,win_rate}",
@@ -548,6 +592,10 @@ const FIELDS: [&str; 20] = [
     "data.skill_masteries.{ids[]}",
     "data.strong_counters[].{champion_id,champion_name,my_win_rate,play}",
     "data.weak_counters[].{champion_id,champion_name,my_win_rate,play}",
+    "data.synergies.top[].{synergy_champion_id,synergy_champion_name,synergy_position,play,win_rate}",
+    "data.synergies.jungle[].{synergy_champion_id,synergy_champion_name,synergy_position,play,win_rate}",
+    "data.synergies.adc[].{synergy_champion_id,synergy_champion_name,synergy_position,play,win_rate}",
+    "data.synergies.support[].{synergy_champion_id,synergy_champion_name,synergy_position,play,win_rate}",
     "data.trends.win.{version}",
     "champion",
 ];
@@ -915,6 +963,11 @@ mod tests {
         assert_eq!(r.perk_ids, vec![8112, 8139, 8140, 8106, 8210, 8226, 5005, 5008, 5001]);
         assert_eq!(d.weak_against[0].name, "Naafiri");
         assert_eq!(d.strong_against[0].name, "Malphite");
+        assert_eq!(d.role_rates, vec![("middle".to_string(), 0.96)]);
+        let malphite = d.synergies.iter().find(|s| s.champion_id == 54).expect("sinergia con Malphite");
+        assert_eq!(malphite.position, "top");
+        assert!((malphite.win_rate - 0.55).abs() < 1e-9);
+        assert!(d.synergies.iter().any(|s| s.position == "utility"));
     }
 
     #[test]

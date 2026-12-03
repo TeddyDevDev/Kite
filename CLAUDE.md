@@ -16,13 +16,14 @@ Antes de añadir cualquier función, comprobar que cumple TODO esto. Si hay duda
 - Leer o escribir memoria del juego, inyectar DLLs o código en el cliente o en el juego (nada tipo Pengu Loader).
 - Modificar archivos del juego o del cliente.
 - Automatizar inputs dentro de la partida (scripts, macros).
-- **Revelar nombres del lobby / desanonimizar jugadores**: en champ select solo se lee `localPlayerCellId` y TU celda de `myTeam`. Nunca se consultan nombres, PUUID ni historiales de otros jugadores en champ select.
+- **Revelar nombres del lobby / desanonimizar jugadores**: en champ select, de las demás casillas solo se lee `cellId`, `championId` (y `championPickIntent` de tu equipo) y `assignedPosition` de tu equipo: lo mismo que ya enseña el cliente. Nunca nombres, `summonerId`, PUUID ni historiales de otros jugadores.
 - Durante la partida (incluida la pantalla de carga): nada sobre los rivales. Ni sus campeones o jugadas, ni estadísticas agregadas del lobby, ni predicciones.
 - Timers de ultis o hechizos enemigos (ni automáticos ni manuales), avisos de picos de poder ("X llega a nivel 6") ni alertas tipo "ve aquí ahora".
 - Mostrar winrates de cosas que Riot prohíbe (por ejemplo, Legends/Augments de TFT).
 
 ### Dónde va cada función
 - **Champ select**: builds, runas, hechizos y counters de TU línea. OK.
+- **Panel de draft** (solo en champ select): tu duelo de línea, mejores picks y picks a evitar contra tu rival, picks que combinan con tu equipo y sinergias con tus aliados. Siempre varias opciones (la decisión es del jugador). Desaparece al salir de la selección.
 - **En partida**: como máximo, TU propia build y orden de habilidades.
 - **Post-partida**: análisis y aprendizaje. OK.
 
@@ -40,10 +41,18 @@ Antes de añadir cualquier función, comprobar que cumple TODO esto. Si hay duda
 - `src/ddragon.rs`: Data Dragon (versión del parche, nombres de objetos en inglés, iconos) cacheado en `%APPDATA%\Kite\ddragon`.
 - `src/opgg.rs`: cliente del MCP oficial de OP.GG (`https://mcp-api.op.gg/mcp`), fuente de builds, counters y sinergias. Solo HTTP+JSON; no se instala nada de OP.GG. Respuestas en un formato de texto propio (`class X: campos` + `X(valores)`) que `parse_notation` convierte a JSON. Se cachea 12 h por campeón y línea en `%APPDATA%\Kite\opgg`. Nombres de campeón en MAYÚSCULAS_CON_GUIONES (LEE_SIN); se valida que `data.summary.id` sea el campeón pedido. `testdata/opgg_ahri_mid.txt` es una respuesta real para los tests.
 - `src/stats.rs`: tipos de build que consume la interfaz.
+- `src/draft.rs`: lógica del panel de draft (sin red ni interfaz, con tests): reparto de líneas de los rivales (`assign_roles`, por `role_rate` de OP.GG, respetando las que pone el usuario a mano), cambio manual con intercambio (`set_manual_role`), duelo de línea, mejores/peores picks y sinergias.
 - `ui/app.slint`: interfaz (cabecera con estado → héroe con arte del campeón y rol → runas → build → ajustes).
 - `assets/`: logo (monograma K) como `kite.ico` (icono del .exe, vía `build.rs` + winresource) y `kite-256.png` (icono de la ventana).
 - `instalar.bat`: compila en release, copia `Kite.exe` y crea accesos directos (solo hace falta una vez).
 - `src/updater.rs`: autoactualización. Si el código es más nuevo que `Kite.exe`, compila sin consola, renombra el .exe en marcha a `Kite.old.exe`, copia el nuevo y reinicia. Errores de compilación en `update.log`.
+
+## Panel de draft
+- `lcu.rs` (`draft_picks`) manda `Event::Draft` con los campeones visibles cada vez que cambian; vacío al salir de champ select.
+- `main.rs` (`spawn_draft`) calcula en un hilo: primero con la caché (al instante) y luego descargando lo que falte por la sesión `Lane::Draft` de OP.GG (no frena la build ni la precarga).
+- Línea de los rivales: Kite la adivina; el usuario la cambia con los botones TOP/JG/MID/ADC/SUP. Las líneas puestas a mano se guardan por casilla (se mantienen si ese rival cambia de campeón) y los demás se recolocan solos.
+- Tu línea: la que enseña Kite arriba (selector de rol) o la asignada; en normales a ciegas, la principal de tu campeón.
+- OP.GG solo da los 3 duelos más desiguales por campeón y unas pocas sinergias por línea: si un duelo no está, se dice "sin ventaja clara". Nunca se inventan datos.
 
 ## Importación de runas
 - Runas: solo las de OP.GG (no las recomendadas por Riot), mostradas con iconos sacados del propio cliente.

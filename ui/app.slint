@@ -38,6 +38,31 @@ export struct RunesView {
     spells: [ItemIcon],
 }
 
+// Panel de draft: campeón sugerido o aliado (solo campeones, nunca jugadores)
+export struct PickRow {
+    icon: image,
+    name: string,
+    label: string,
+    good: int, // 1 favorable, 0 igualado, -1 difícil
+}
+
+export struct EnemyRow {
+    cell: int,
+    icon: image,
+    name: string,
+    role: string, // formato del cliente
+    manual: bool, // línea puesta por ti
+    laner: bool,  // es tu rival de línea
+}
+
+export struct AllyRow {
+    icon: image,
+    name: string,
+    role: string,
+    tag: string,
+    good: int,
+}
+
 // Marca de Kite: monograma K (el brazo superior en azul apunta hacia delante)
 component KiteMark inherits Rectangle {
     in property <length> size: 22px;
@@ -181,6 +206,47 @@ component Toggle inherits Rectangle {
     }
 }
 
+// Botón pequeño de línea. Relleno = puesto por ti; suave = lo ha deducido Kite.
+component RolePill inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> manual;
+    callback clicked;
+    width: 32px;
+    height: 22px;
+    border-radius: 6px;
+    background: active ? (manual ? Theme.accent : Theme.accent-soft)
+        : area.has-hover ? Theme.card-hover : #ffffff08;
+    border-width: 1px;
+    border-color: active ? Theme.accent : #ffffff10;
+    animate background { duration: 120ms; }
+    Text {
+        text: root.text;
+        color: active ? (manual ? white : Theme.accent.brighter(0.5)) : Theme.faint;
+        font-size: 9px;
+        font-weight: 800;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Campeón sugerido: retrato + % de victorias (nombre al pasar el ratón)
+component ChampTile inherits VerticalLayout {
+    in property <PickRow> pick;
+    spacing: 3px;
+    alignment: start;
+    ItemSlot { item: { icon: pick.icon, name: pick.name }; size: 34px; }
+    Text {
+        text: pick.label;
+        color: pick.good > 0 ? Theme.ok : pick.good < 0 ? Theme.bad : Theme.muted;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+    }
+}
+
 component SectionLabel inherits Text {
     color: Theme.faint;
     font-size: 10px;
@@ -267,6 +333,20 @@ export component AppWindow inherits Window {
     in property <[ItemIcon]> start-items: [];
     in property <string> skills: "";
     in-out property <bool> auto-import: true;
+
+    // Panel de draft (solo en la selección de campeones)
+    in property <bool> draft-active: false;
+    in property <string> draft-role-hint: "";
+    in property <string> lane-title: "";
+    in property <string> lane-text: "";
+    in property <int> lane-good: 0;
+    in property <string> best-label: "";
+    in property <[PickRow]> best-picks: [];
+    in property <[PickRow]> avoid-picks: [];
+    in property <[PickRow]> team-picks: [];
+    in property <[EnemyRow]> draft-enemies: [];
+    in property <[AllyRow]> draft-allies: [];
+    callback set-enemy-role(int, string);
 
     callback import-runes(int);
     callback select-role(string);
@@ -401,248 +481,385 @@ export component AppWindow inherits Window {
             }
         }
 
-        // ── Sin campeón: estado vacío
-        if champion == "": Rectangle {
-            height: 150px;
-            vertical-stretch: 0;
-            border-radius: 14px;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.card;
-            VerticalLayout {
-                alignment: center;
-                spacing: 10px;
-                HorizontalLayout { alignment: center; KiteMark { size: 34px; } }
-                Text {
-                    text: connected ? "Elige campeón y aquí aparecerán tus runas y tu build" : "Abre League of Legends para empezar";
-                    color: Theme.muted;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
+        // ── Contenido (con desplazamiento si no cabe)
+        content-scroll := Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: content.preferred-height;
+            content := VerticalLayout {
+                width: content-scroll.width;
+                spacing: 14px;
+            // ── Sin campeón: estado vacío
+            if champion == "": Rectangle {
+                height: 150px;
+                vertical-stretch: 0;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.card;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    HorizontalLayout { alignment: center; KiteMark { size: 34px; } }
+                    Text {
+                        text: connected ? "Elige campeón y aquí aparecerán tus runas y tu build" : "Abre League of Legends para empezar";
+                        color: Theme.muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
                 }
             }
-        }
 
-        // ── Héroe del campeón: arte, nombre y selector de rol
-        if champion != "": Rectangle {
-            height: 150px;
-            vertical-stretch: 0;
-            border-radius: 14px;
-            clip: true;
-            background: Theme.card;
-            border-width: 1px;
-            border-color: Theme.border;
-            Image {
-                width: parent.width;
-                height: parent.height;
-                source: splash;
-                image-fit: cover;
-            }
-            Rectangle {
-                width: parent.width;
-                height: parent.height;
-                background: @linear-gradient(180deg, #0b0d1233 0%, #0b0d12aa 55%, #0b0d12f2 100%);
-            }
-            VerticalLayout {
-                padding: 14px;
-                spacing: 10px;
-                alignment: end;
-                HorizontalLayout {
+            // ── Héroe del campeón: arte, nombre y selector de rol
+            if champion != "": Rectangle {
+                height: 150px;
+                vertical-stretch: 0;
+                border-radius: 14px;
+                clip: true;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.border;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: splash;
+                    image-fit: cover;
+                }
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: @linear-gradient(180deg, #0b0d1233 0%, #0b0d12aa 55%, #0b0d12f2 100%);
+                }
+                VerticalLayout {
+                    padding: 14px;
                     spacing: 10px;
-                    Rectangle {
-                        width: 40px;
-                        height: 40px;
-                        border-radius: 10px;
-                        clip: true;
-                        border-width: 1px;
-                        border-color: #ffffff30;
-                        Image { width: parent.width; height: parent.height; source: champ-icon; image-fit: cover; }
+                    alignment: end;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 10px;
+                            clip: true;
+                            border-width: 1px;
+                            border-color: #ffffff30;
+                            Image { width: parent.width; height: parent.height; source: champ-icon; image-fit: cover; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: champion;
+                                color: white;
+                                font-size: 24px;
+                                font-weight: 800;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        Pill { on-image: true; text: "TOP"; active: role == "top"; clicked => { root.select-role("top"); } }
+                        Pill { on-image: true; text: "JG"; active: role == "jungle"; clicked => { root.select-role("jungle"); } }
+                        Pill { on-image: true; text: "MID"; active: role == "middle"; clicked => { root.select-role("middle"); } }
+                        Pill { on-image: true; text: "ADC"; active: role == "bottom"; clicked => { root.select-role("bottom"); } }
+                        Pill { on-image: true; text: "SUP"; active: role == "utility"; clicked => { root.select-role("utility"); } }
+                    }
+                }
+            }
+
+                // ── Draft: tu duelo, mejores picks y sinergias
+                if draft-active: Card {
+                    label: "DRAFT";
+                    badge: "Datos de OP.GG";
+                    if draft-role-hint != "": Text {
+                        text: draft-role-hint;
+                        color: Theme.muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if lane-text != "": VerticalLayout {
+                        spacing: 5px;
+                        SectionLabel { text: lane-title; }
+                        Text {
+                            text: lane-text;
+                            color: lane-good > 0 ? Theme.ok : lane-good < 0 ? Theme.bad : Theme.text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if draft-enemies.length > 0: VerticalLayout {
+                        spacing: 7px;
+                        HorizontalLayout {
+                            SectionLabel { text: "SU EQUIPO"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: "¿Línea mal? Cámbiala";
+                                color: Theme.faint;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        for e in draft-enemies: HorizontalLayout {
+                            spacing: 8px;
+                            ItemSlot { item: { icon: e.icon, name: e.name }; size: 28px; }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: e.name;
+                                    color: e.laner ? Theme.accent.brighter(0.4) : Theme.text;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                if e.laner: Text {
+                                    text: "Tu rival de línea";
+                                    color: Theme.faint;
+                                    font-size: 9px;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 3px;
+                                    RolePill { text: "TOP"; active: e.role == "top"; manual: e.manual; clicked => { root.set-enemy-role(e.cell, "top"); } }
+                                    RolePill { text: "JG"; active: e.role == "jungle"; manual: e.manual; clicked => { root.set-enemy-role(e.cell, "jungle"); } }
+                                    RolePill { text: "MID"; active: e.role == "middle"; manual: e.manual; clicked => { root.set-enemy-role(e.cell, "middle"); } }
+                                    RolePill { text: "ADC"; active: e.role == "bottom"; manual: e.manual; clicked => { root.set-enemy-role(e.cell, "bottom"); } }
+                                    RolePill { text: "SUP"; active: e.role == "utility"; manual: e.manual; clicked => { root.set-enemy-role(e.cell, "utility"); } }
+                                }
+                            }
+                        }
+                    }
+                    if best-picks.length > 0 || avoid-picks.length > 0: HorizontalLayout {
+                        spacing: 18px;
+                        alignment: start;
+                        if best-picks.length > 0: VerticalLayout {
+                            spacing: 6px;
+                            SectionLabel { text: best-label; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for p in best-picks: ChampTile { pick: p; }
+                            }
+                        }
+                        if avoid-picks.length > 0: VerticalLayout {
+                            spacing: 6px;
+                            SectionLabel { text: "EVITA"; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for p in avoid-picks: ChampTile { pick: p; }
+                            }
+                        }
+                    }
+                    if team-picks.length > 0: VerticalLayout {
+                        spacing: 6px;
+                        SectionLabel { text: "COMBINAN CON TU EQUIPO"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            for p in team-picks: ChampTile { pick: p; }
+                        }
+                    }
+                    if draft-allies.length > 0: VerticalLayout {
+                        spacing: 6px;
+                        SectionLabel { text: "TU EQUIPO"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            for a in draft-allies: VerticalLayout {
+                                spacing: 2px;
+                                alignment: start;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    ItemSlot { item: { icon: a.icon, name: a.name }; size: 30px; }
+                                }
+                                Text {
+                                    text: a.role;
+                                    color: Theme.faint;
+                                    font-size: 9px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                if a.tag != "": Text {
+                                    text: a.tag;
+                                    color: a.good > 0 ? Theme.ok : a.good < 0 ? Theme.bad : Theme.muted;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+            // ── Runas
+            if has-runes: Card {
+                label: "RUNAS";
+                badge: runes.source;
+                if rune-options.length > 1: HorizontalLayout {
+                    spacing: 5px;
+                    for opt[i] in rune-options: Pill {
+                        text: opt.tab;
+                        active: i == root.selected-rune;
+                        clicked => { root.selected-rune = i; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 10px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+                            VerticalLayout { alignment: center; ItemSlot { item: runes.primary-style; size: 22px; bare: true; } }
+                            ItemSlot { item: runes.keystone; size: 46px; round: true; bare: true; }
+                            for r in runes.primary: VerticalLayout {
+                                alignment: center;
+                                ItemSlot { item: r; size: 30px; round: true; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            alignment: start;
+                            VerticalLayout { alignment: center; ItemSlot { item: runes.secondary-style; size: 22px; bare: true; } }
+                            for r in runes.secondary: ItemSlot { item: r; size: 30px; round: true; }
+                            Rectangle { width: 6px; }
+                            for r in runes.shards: VerticalLayout {
+                                alignment: center;
+                                ItemSlot { item: r; size: 22px; round: true; }
+                            }
+                        }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Text {
-                            text: champion;
-                            color: white;
-                            font-size: 24px;
-                            font-weight: 800;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: center;
+                            for sp in runes.spells: ItemSlot { item: sp; size: 30px; }
+                        }
+                        PrimaryButton {
+                            text: "Importar";
+                            clicked => { root.import-runes(root.selected-rune); }
+                        }
+                    }
+                }
+                if notice != "": Text {
+                    text: notice;
+                    color: notice-error ? Theme.bad : Theme.ok;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
+            // ── Build
+            if has-build: Card {
+                label: "BUILD";
+                badge: refreshing ? "Actualizando…" : build-info;
+                for core in cores: HorizontalLayout {
+                    spacing: 6px;
+                    for it in core.items: ItemSlot { item: it; size: 38px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            width: wr.preferred-width + 14px;
+                            border-radius: 6px;
+                            background: Theme.accent-soft;
+                            wr := Text {
+                                text: core.label;
+                                color: Theme.accent.brighter(0.4);
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
                         }
                     }
                 }
                 HorizontalLayout {
-                    spacing: 5px;
-                    Pill { on-image: true; text: "TOP"; active: role == "top"; clicked => { root.select-role("top"); } }
-                    Pill { on-image: true; text: "JG"; active: role == "jungle"; clicked => { root.select-role("jungle"); } }
-                    Pill { on-image: true; text: "MID"; active: role == "middle"; clicked => { root.select-role("middle"); } }
-                    Pill { on-image: true; text: "ADC"; active: role == "bottom"; clicked => { root.select-role("bottom"); } }
-                    Pill { on-image: true; text: "SUP"; active: role == "utility"; clicked => { root.select-role("utility"); } }
-                }
-            }
-        }
-
-        // ── Runas
-        if has-runes: Card {
-            label: "RUNAS";
-            badge: runes.source;
-            if rune-options.length > 1: HorizontalLayout {
-                spacing: 5px;
-                for opt[i] in rune-options: Pill {
-                    text: opt.tab;
-                    active: i == root.selected-rune;
-                    clicked => { root.selected-rune = i; }
-                }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                VerticalLayout {
-                    spacing: 10px;
-                    horizontal-stretch: 1;
-                    HorizontalLayout {
-                        spacing: 7px;
-                        alignment: start;
-                        VerticalLayout { alignment: center; ItemSlot { item: runes.primary-style; size: 22px; bare: true; } }
-                        ItemSlot { item: runes.keystone; size: 46px; round: true; bare: true; }
-                        for r in runes.primary: VerticalLayout {
-                            alignment: center;
-                            ItemSlot { item: r; size: 30px; round: true; }
+                    spacing: 18px;
+                    if boots.length > 0: VerticalLayout {
+                        spacing: 6px;
+                        SectionLabel { text: "BOTAS"; }
+                        HorizontalLayout { for it in boots: ItemSlot { item: it; } }
+                    }
+                    if start-items.length > 0: VerticalLayout {
+                        spacing: 6px;
+                        SectionLabel { text: "INICIO"; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for it in start-items: ItemSlot { item: it; size: 26px; }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 7px;
-                        alignment: start;
-                        VerticalLayout { alignment: center; ItemSlot { item: runes.secondary-style; size: 22px; bare: true; } }
-                        for r in runes.secondary: ItemSlot { item: r; size: 30px; round: true; }
-                        Rectangle { width: 6px; }
-                        for r in runes.shards: VerticalLayout {
-                            alignment: center;
-                            ItemSlot { item: r; size: 22px; round: true; }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 10px;
-                    HorizontalLayout {
-                        spacing: 5px;
-                        alignment: center;
-                        for sp in runes.spells: ItemSlot { item: sp; size: 30px; }
-                    }
-                    PrimaryButton {
-                        text: "Importar";
-                        clicked => { root.import-runes(root.selected-rune); }
-                    }
-                }
-            }
-            if notice != "": Text {
-                text: notice;
-                color: notice-error ? Theme.bad : Theme.ok;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-        }
-
-        // ── Build
-        if has-build: Card {
-            label: "BUILD";
-            badge: refreshing ? "Actualizando…" : build-info;
-            for core in cores: HorizontalLayout {
-                spacing: 6px;
-                for it in core.items: ItemSlot { item: it; size: 38px; }
-                Rectangle { horizontal-stretch: 1; }
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 22px;
-                        width: wr.preferred-width + 14px;
-                        border-radius: 6px;
-                        background: Theme.accent-soft;
-                        wr := Text {
-                            text: core.label;
-                            color: Theme.accent.brighter(0.4);
-                            font-size: 11px;
+                    if skills != "": VerticalLayout {
+                        spacing: 6px;
+                        SectionLabel { text: "HABILIDADES"; }
+                        Text {
+                            text: skills;
+                            color: Theme.text;
+                            font-size: 14px;
                             font-weight: 700;
+                            height: 32px;
+                            vertical-alignment: center;
                         }
                     }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-            }
-            HorizontalLayout {
-                spacing: 18px;
-                if boots.length > 0: VerticalLayout {
+                if situational.length > 0: VerticalLayout {
                     spacing: 6px;
-                    SectionLabel { text: "BOTAS"; }
-                    HorizontalLayout { for it in boots: ItemSlot { item: it; } }
-                }
-                if start-items.length > 0: VerticalLayout {
-                    spacing: 6px;
-                    SectionLabel { text: "INICIO"; }
+                    SectionLabel { text: "SITUACIONALES"; }
                     HorizontalLayout {
-                        spacing: 4px;
-                        for it in start-items: ItemSlot { item: it; size: 26px; }
+                        spacing: 6px;
+                        alignment: start;
+                        for it in situational: ItemSlot { item: it; }
                     }
                 }
-                if skills != "": VerticalLayout {
-                    spacing: 6px;
-                    SectionLabel { text: "HABILIDADES"; }
-                    Text {
-                        text: skills;
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 700;
-                        height: 32px;
-                        vertical-alignment: center;
-                    }
-                }
-                Rectangle { horizontal-stretch: 1; }
             }
-            if situational.length > 0: VerticalLayout {
-                spacing: 6px;
-                SectionLabel { text: "SITUACIONALES"; }
+
+            // ── Cargando: huecos que laten con la forma de la build
+            if !has-build && loading: Card {
+                label: "BUILD";
+                badge: "Cargando de OP.GG…";
                 HorizontalLayout {
                     spacing: 6px;
                     alignment: start;
-                    for it in situational: ItemSlot { item: it; }
+                    Skeleton { width: 38px; height: 38px; }
+                    Skeleton { width: 38px; height: 38px; }
+                    Skeleton { width: 38px; height: 38px; }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Skeleton { width: 32px; height: 32px; }
+                    Rectangle { width: 12px; }
+                    Skeleton { width: 26px; height: 26px; }
+                    Skeleton { width: 26px; height: 26px; }
+                    Rectangle { width: 12px; }
+                    Skeleton { width: 90px; height: 26px; }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for i in 6: Skeleton { width: 32px; height: 32px; }
                 }
             }
-        }
 
-        // ── Cargando: huecos que laten con la forma de la build
-        if !has-build && loading: Card {
-            label: "BUILD";
-            badge: "Cargando de OP.GG…";
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Skeleton { width: 38px; height: 38px; }
-                Skeleton { width: 38px; height: 38px; }
-                Skeleton { width: 38px; height: 38px; }
+            if !has-build && !loading && build-hint != "": Card {
+                label: "BUILD";
+                Text {
+                    text: build-hint;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
             }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Skeleton { width: 32px; height: 32px; }
-                Rectangle { width: 12px; }
-                Skeleton { width: 26px; height: 26px; }
-                Skeleton { width: 26px; height: 26px; }
-                Rectangle { width: 12px; }
-                Skeleton { width: 90px; height: 26px; }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                for i in 6: Skeleton { width: 32px; height: 32px; }
+
             }
         }
-
-        if !has-build && !loading && build-hint != "": Card {
-            label: "BUILD";
-            Text {
-                text: build-hint;
-                color: Theme.muted;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-        }
-
-        Rectangle { vertical-stretch: 1; }
 
         // ── Ajustes
         Rectangle {
@@ -667,7 +884,7 @@ export component AppWindow inherits Window {
             }
         }
         Text {
-            text: "Kite v0.12";
+            text: "Kite v0.13";
             color: Theme.faint;
             font-size: 10px;
             horizontal-alignment: center;
