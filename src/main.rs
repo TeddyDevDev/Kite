@@ -173,15 +173,15 @@ fn apply_runes(app: &AppWindow, options: &[RunesData]) {
             spells: icons(&r.spells),
         })
         .collect();
-    if (app.get_selected_rune() as usize) >= views.len() {
-        app.set_selected_rune(0);
+    if (app.global::<Ui>().get_selected_rune() as usize) >= views.len() {
+        app.global::<Ui>().set_selected_rune(0);
     }
-    app.set_rune_options(model(views));
+    app.global::<Ui>().set_rune_options(model(views));
 }
 
 fn clear_runes(app: &AppWindow) {
-    app.set_rune_options(model(Vec::new()));
-    app.set_selected_rune(0);
+    app.global::<Ui>().set_rune_options(model(Vec::new()));
+    app.global::<Ui>().set_selected_rune(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -220,19 +220,19 @@ fn resolve_build(b: &stats::Build) -> BuildView {
 }
 
 fn apply_build(app: &AppWindow, view: BuildView) {
-    app.set_build_info(view.info.into());
-    app.set_cores(model(
+    app.global::<Ui>().set_build_info(view.info.into());
+    app.global::<Ui>().set_cores(model(
         view.cores
             .iter()
             .map(|(items, label)| CoreRow { items: icons(items), label: label.clone().into() })
             .collect(),
     ));
-    app.set_boots(icons(&view.boots));
-    app.set_situational(icons(&view.situational));
-    app.set_start_items(icons(&view.start));
-    app.set_skills(view.skills.into());
-    app.set_has_build(true);
-    app.set_loading(false);
+    app.global::<Ui>().set_boots(icons(&view.boots));
+    app.global::<Ui>().set_situational(icons(&view.situational));
+    app.global::<Ui>().set_start_items(icons(&view.start));
+    app.global::<Ui>().set_skills(view.skills.into());
+    app.global::<Ui>().set_has_build(true);
+    app.global::<Ui>().set_loading(false);
 }
 
 /// Pinta una build y sus runas (de la caché o recién descargadas).
@@ -294,7 +294,7 @@ fn present(
         if gen.load(Ordering::SeqCst) != my_gen {
             return;
         }
-        app.set_role(role.into());
+        app.global::<Ui>().set_role(role.into());
         if !runes_view.is_empty() {
             apply_runes(&app, &runes_view);
         }
@@ -320,12 +320,12 @@ fn spawn_build(
         let Some(req) = request else {
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if build_gen.load(Ordering::SeqCst) == my_gen {
-                    app.set_has_build(false);
-                    app.set_loading(false);
-                    app.set_refreshing(false);
+                    app.global::<Ui>().set_has_build(false);
+                    app.global::<Ui>().set_loading(false);
+                    app.global::<Ui>().set_refreshing(false);
                     clear_runes(&app);
-                    app.set_build_hint("".into());
-                    app.set_role("".into());
+                    app.global::<Ui>().set_build_hint("".into());
+                    app.global::<Ui>().set_role("".into());
                 }
             });
             return;
@@ -344,12 +344,12 @@ fn spawn_build(
         let pos = req.position.clone();
         let has_old = old.is_some();
         let _ = weak.upgrade_in_event_loop(move |app| {
-            app.set_role(pos.into());
+            app.global::<Ui>().set_role(pos.into());
             if !has_old {
-                app.set_has_build(false);
+                app.global::<Ui>().set_has_build(false);
                 clear_runes(&app);
-                app.set_build_hint("".into());
-                app.set_loading(true);
+                app.global::<Ui>().set_build_hint("".into());
+                app.global::<Ui>().set_loading(true);
             }
         });
         if let Some((d, _)) = &old {
@@ -365,7 +365,7 @@ fn spawn_build(
             let gen = build_gen.clone();
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if gen.load(Ordering::SeqCst) == my_gen {
-                    app.set_refreshing(true);
+                    app.global::<Ui>().set_refreshing(true);
                 }
             });
         }
@@ -380,7 +380,7 @@ fn spawn_build(
             let gen = build_gen.clone();
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if gen.load(Ordering::SeqCst) == my_gen {
-                    app.set_refreshing(false);
+                    app.global::<Ui>().set_refreshing(false);
                 }
             });
         };
@@ -392,9 +392,9 @@ fn spawn_build(
                 if !has_old {
                     let _ = weak.upgrade_in_event_loop(move |app| {
                         if build_gen.load(Ordering::SeqCst) == my_gen {
-                            app.set_has_build(false);
-                            app.set_loading(false);
-                            app.set_build_hint(format!("OP.GG no respondió: {e}").into());
+                            app.global::<Ui>().set_has_build(false);
+                            app.global::<Ui>().set_loading(false);
+                            app.global::<Ui>().set_build_hint(format!("OP.GG no respondió: {e}").into());
                         }
                     });
                 }
@@ -485,16 +485,16 @@ fn load_champion_art(id: i64, shared: &Arc<lcu::Shared>, weak: &slint::Weak<AppW
             if ART_FOR.load(Ordering::SeqCst) != id {
                 return;
             }
-            app.set_champ_icon(icon.as_ref().map(rgba_image).unwrap_or_default());
-            app.set_splash(splash.as_ref().map(rgba_image).unwrap_or_default());
+            app.global::<Ui>().set_champ_icon(icon.as_ref().map(rgba_image).unwrap_or_default());
+            app.global::<Ui>().set_splash(splash.as_ref().map(rgba_image).unwrap_or_default());
         });
     });
 }
 
 fn clear_art(app: &AppWindow) {
     ART_FOR.store(0, Ordering::SeqCst);
-    app.set_champ_icon(Image::default());
-    app.set_splash(Image::default());
+    app.global::<Ui>().set_champ_icon(Image::default());
+    app.global::<Ui>().set_splash(Image::default());
 }
 
 // ---------------------------------------------------------------------------
@@ -588,6 +588,7 @@ struct DraftData {
     lane_title: String,
     lane_text: String,
     lane_good: i32,
+    jungle_tip: String,
     best_label: String,
     best: Vec<(Pixels, String, String, i32)>,
     avoid: Vec<(Pixels, String, String, i32)>,
@@ -673,7 +674,7 @@ fn compute_draft(
     // Duelo de línea
     if let Some(l) = laner {
         if picks.my_champion > 0 {
-            out.lane_title = format!("TU DUELO · {}", role_short(my_role));
+            out.lane_title = format!("Tu duelo · {}", role_short(my_role));
             match draft::lane_matchup(me_data.as_ref(), picks.my_champion, laner_data.as_ref(), l.champion_id) {
                 Some((wr, games)) => {
                     out.lane_text = format!(
@@ -694,13 +695,20 @@ fn compute_draft(
             }
         }
         if let Some(d) = &laner_data {
-            out.best_label = format!("MEJOR CONTRA {}", l.name.to_uppercase());
+            out.best_label = format!("Mejor contra {}", l.name);
             out.best = rows(draft::best_against(d, &taken), 4);
             out.avoid = rows(draft::worst_against(d, &taken), 3);
         }
     } else if !my_role.is_empty() && !picks.enemies.is_empty() {
-        out.lane_title = format!("TU DUELO · {}", role_short(my_role));
+        out.lane_title = format!("Tu duelo · {}", role_short(my_role));
         out.lane_text = "Tu rival de línea aún no ha elegido (o cámbiale la línea a un rival abajo)".into();
+    }
+
+    // Inicio de jungla (pauta): sin red, con datos ya cargados
+    if my_role == "jungle" && picks.my_champion > 0 {
+        let resource = DDRAGON.get().and_then(|d| d.as_ref()).and_then(|d| d.resource.get(&picks.my_champion).cloned());
+        let duel = laner.and_then(|l| draft::lane_matchup(me_data.as_ref(), picks.my_champion, laner_data.as_ref(), l.champion_id)).map(|(wr, _)| wr);
+        out.jungle_tip = draft::jungle_start(resource.as_deref(), picks.my_side, duel).unwrap_or_default();
     }
 
     // Con tu equipo
@@ -750,15 +758,16 @@ fn apply_draft(app: &AppWindow, d: DraftData) {
                 .collect(),
         )
     };
-    app.set_draft_role_hint(d.role_hint.into());
-    app.set_lane_title(d.lane_title.into());
-    app.set_lane_text(d.lane_text.into());
-    app.set_lane_good(d.lane_good);
-    app.set_best_label(d.best_label.into());
-    app.set_best_picks(pick_rows(&d.best));
-    app.set_avoid_picks(pick_rows(&d.avoid));
-    app.set_team_picks(pick_rows(&d.team));
-    app.set_draft_enemies(model(
+    app.global::<Ui>().set_draft_role_hint(d.role_hint.into());
+    app.global::<Ui>().set_lane_title(d.lane_title.into());
+    app.global::<Ui>().set_lane_text(d.lane_text.into());
+    app.global::<Ui>().set_lane_good(d.lane_good);
+    app.global::<Ui>().set_jungle_tip(d.jungle_tip.into());
+    app.global::<Ui>().set_best_label(d.best_label.into());
+    app.global::<Ui>().set_best_picks(pick_rows(&d.best));
+    app.global::<Ui>().set_avoid_picks(pick_rows(&d.avoid));
+    app.global::<Ui>().set_team_picks(pick_rows(&d.team));
+    app.global::<Ui>().set_draft_enemies(model(
         d.enemies
             .iter()
             .map(|(cell, px, name, role, manual, laner)| EnemyRow {
@@ -771,7 +780,7 @@ fn apply_draft(app: &AppWindow, d: DraftData) {
             })
             .collect(),
     ));
-    app.set_draft_allies(model(
+    app.global::<Ui>().set_draft_allies(model(
         d.allies
             .iter()
             .map(|(px, name, role, tag, g)| AllyRow {
@@ -785,7 +794,7 @@ fn apply_draft(app: &AppWindow, d: DraftData) {
     ));
     // En modos sin líneas (ARAM...) no hay nada útil que enseñar
     let useful = !d.enemies.is_empty() || !d.team.is_empty() || d.allies.iter().any(|a| !a.3.is_empty());
-    app.set_draft_active(useful);
+    app.global::<Ui>().set_draft_active(useful);
 }
 
 /// Recalcula el panel en un hilo aparte: primero con lo que haya en caché (al instante)
@@ -798,7 +807,7 @@ fn spawn_draft(shared: &Arc<lcu::Shared>, weak: &slint::Weak<AppWindow>) {
     if picks.allies.is_empty() && picks.enemies.is_empty() {
         let _ = weak.upgrade_in_event_loop(move |app| {
             if draft_ctl().gen.load(Ordering::SeqCst) == my_gen {
-                app.set_draft_active(false);
+                app.global::<Ui>().set_draft_active(false);
             }
         });
         return;
@@ -827,8 +836,8 @@ fn spawn_draft(shared: &Arc<lcu::Shared>, weak: &slint::Weak<AppWindow>) {
 }
 
 fn set_notice(app: &AppWindow, msg: &str) {
-    app.set_notice_error(msg.starts_with("No se pudieron"));
-    app.set_notice(msg.into());
+    app.global::<Ui>().set_notice_error(msg.starts_with("No se pudieron"));
+    app.global::<Ui>().set_notice(msg.into());
 }
 
 // ---------------------------------------------------------------------------
@@ -858,15 +867,15 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let app = AppWindow::new()?;
-    app.set_auto_import(cfg.auto_import);
+    app.global::<Ui>().set_auto_import(cfg.auto_import);
     if let Some(px) = ddragon::decode_png_bytes(include_bytes!("../assets/kite-256.png")) {
-        app.set_app_icon(rgba_image(&px));
+        app.global::<Ui>().set_app_icon(rgba_image(&px));
     }
 
     // Interruptor de importación automática (se guarda al momento)
     {
         let shared = shared.clone();
-        app.on_auto_import_toggled(move |on| {
+        app.global::<Ui>().on_auto_import_toggled(move |on| {
             shared.auto_import.store(on, Ordering::Relaxed);
             let mut cfg = config::load();
             cfg.auto_import = on;
@@ -878,7 +887,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let shared = shared.clone();
         let weak = app.as_weak();
-        app.on_import_runes(move |index| {
+        app.global::<Ui>().on_import_runes(move |index| {
             let client = shared.client.lock().unwrap().clone();
             let page = shared.pages.lock().unwrap().get(index as usize).cloned();
             let (champ, pos) = shared.champion.lock().unwrap().clone();
@@ -903,18 +912,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 let weak = weak.clone();
                 let dir = dir.clone();
                 let _ = weak.upgrade_in_event_loop(|app| {
-                    app.set_update_error(false);
-                    app.set_update_busy(true);
-                    app.set_update_text("Actualizando Kite… compilando la versión nueva (puede tardar unos minutos)".into());
+                    app.global::<Ui>().set_update_error(false);
+                    app.global::<Ui>().set_update_busy(true);
+                    app.global::<Ui>().set_update_text("Actualizando Kite… compilando la versión nueva (puede tardar unos minutos)".into());
                 });
                 std::thread::spawn(move || {
                     let result = kite::updater::build(&dir).and_then(|_| kite::updater::swap_and_restart(&dir));
                     // Si llega aquí es que algo ha fallado (si va bien, Kite se reinicia)
                     if let Err(e) = result {
                         let _ = weak.upgrade_in_event_loop(move |app| {
-                            app.set_update_busy(false);
-                            app.set_update_error(true);
-                            app.set_update_text(format!("No se pudo actualizar: {e}").into());
+                            app.global::<Ui>().set_update_busy(false);
+                            app.global::<Ui>().set_update_error(true);
+                            app.global::<Ui>().set_update_text(format!("No se pudo actualizar: {e}").into());
                         });
                     }
                 });
@@ -924,7 +933,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if kite::updater::needs_update(&dir) {
             start_update();
         }
-        app.on_apply_update({
+        app.global::<Ui>().on_apply_update({
             let start_update = start_update.clone();
             move || start_update()
         });
@@ -932,8 +941,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = app.as_weak();
         update_timer.start(slint::TimerMode::Repeated, Duration::from_secs(120), move || {
             let Some(app) = weak.upgrade() else { return };
-            if !app.get_update_busy() && app.get_update_text().is_empty() && kite::updater::needs_update(&dir) {
-                app.set_update_text("Hay una versión nueva de Kite".into());
+            if !app.global::<Ui>().get_update_busy() && app.global::<Ui>().get_update_text().is_empty() && kite::updater::needs_update(&dir) {
+                app.global::<Ui>().set_update_text("Hay una versión nueva de Kite".into());
             }
         });
     }
@@ -950,12 +959,12 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 "".into()
             };
-            if app.get_sync_text() != text {
-                app.set_sync_text(text);
+            if app.global::<Ui>().get_sync_text() != text {
+                app.global::<Ui>().set_sync_text(text);
             }
             let p = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-            if (app.get_sync_progress() - p).abs() > f32::EPSILON {
-                app.set_sync_progress(p);
+            if (app.global::<Ui>().get_sync_progress() - p).abs() > f32::EPSILON {
+                app.global::<Ui>().set_sync_progress(p);
             }
         });
     }
@@ -968,7 +977,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let shared = shared.clone();
         let weak = app.as_weak();
         let build_gen = build_gen.clone();
-        app.on_select_role(move |role| {
+        app.global::<Ui>().on_select_role(move |role| {
             let Some(mut req) = shared.last_request.lock().unwrap().clone() else { return };
             req.position = role.to_string();
             *shared.last_request.lock().unwrap() = Some(req.clone());
@@ -985,7 +994,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let shared = shared.clone();
         let weak = app.as_weak();
-        app.on_set_enemy_role(move |cell, role| {
+        app.global::<Ui>().on_set_enemy_role(move |cell, role| {
             let ctl = draft_ctl();
             let current = ctl.roles.lock().unwrap().clone();
             draft::set_manual_role(&mut ctl.fixed.lock().unwrap(), &current, cell as i64, role.as_str());
@@ -1021,17 +1030,17 @@ fn main() -> Result<(), slint::PlatformError> {
             }
 
             let _ = weak.upgrade_in_event_loop(move |app| match event {
-                lcu::Event::Connected => app.set_connected(true),
+                lcu::Event::Connected => app.global::<Ui>().set_connected(true),
                 lcu::Event::Disconnected => {
-                    app.set_connected(false);
-                    app.set_phase("Esperando a League of Legends…".into());
-                    app.set_champion("".into());
-                    app.set_position("".into());
+                    app.global::<Ui>().set_connected(false);
+                    app.global::<Ui>().set_phase("Esperando a League of Legends…".into());
+                    app.global::<Ui>().set_champion("".into());
+                    app.global::<Ui>().set_position("".into());
                     clear_runes(&app);
-                    app.set_notice("".into());
-                    app.set_has_build(false);
-                    app.set_loading(false);
-                    app.set_build_hint("".into());
+                    app.global::<Ui>().set_notice("".into());
+                    app.global::<Ui>().set_has_build(false);
+                    app.global::<Ui>().set_loading(false);
+                    app.global::<Ui>().set_build_hint("".into());
                     clear_art(&app);
                 }
                 lcu::Event::Phase(phase) => {
@@ -1039,16 +1048,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     let keep = ["Selección de campeones", "En partida", "Reconectando a la partida", "Fin de partida"];
                     if !keep.contains(&phase.as_str()) {
                         clear_art(&app);
-                        app.set_champion("".into());
-                        app.set_position("".into());
-                        app.set_notice("".into());
-                        app.set_build_hint("".into());
+                        app.global::<Ui>().set_champion("".into());
+                        app.global::<Ui>().set_position("".into());
+                        app.global::<Ui>().set_notice("".into());
+                        app.global::<Ui>().set_build_hint("".into());
                     }
-                    app.set_phase(phase.into());
+                    app.global::<Ui>().set_phase(phase.into());
                 }
                 lcu::Event::MyPick { champion, position, .. } => {
-                    app.set_champion(champion.into());
-                    app.set_position(position.into());
+                    app.global::<Ui>().set_champion(champion.into());
+                    app.global::<Ui>().set_position(position.into());
                 }
                 lcu::Event::Runes(pages) => {
                     if pages.is_empty() {

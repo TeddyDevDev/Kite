@@ -30,6 +30,8 @@ pub struct Picks {
     pub my_champion: i64,
     pub my_name: String,
     pub my_alias: String,
+    /// Tu lado del mapa: 1 = azul (abajo a la izquierda), 2 = rojo, 0 = no se sabe
+    pub my_side: i64,
     pub allies: Vec<Pick>,
     pub enemies: Vec<Pick>,
 }
@@ -189,6 +191,28 @@ pub fn synergy_with(me: Option<&ChampData>, my_id: i64, ally: Option<&ChampData>
     ally.and_then(|a| a.synergies.iter().find(|s| s.champion_id == my_id)).map(|s| s.win_rate)
 }
 
+/// Pauta de inicio para junglas (no es una estadística):
+/// - buff: azul si tu campeón usa maná (lo necesita para limpiar con habilidades), rojo si no;
+/// - dónde queda ese buff según tu lado del mapa;
+/// - qué hacer según el duelo con el jungla rival (si se sabe).
+pub fn jungle_start(resource: Option<&str>, my_side: i64, duel: Option<f64>) -> Option<String> {
+    let mana = resource?.eq_ignore_ascii_case("mana");
+    let (buff, why) = if mana { ("azul", "usas maná") } else { ("rojo", "no dependes del maná") };
+    // Lado azul: su azul está arriba y su rojo abajo. Lado rojo: al revés.
+    let place = match (my_side, mana) {
+        (1, true) | (2, false) => " (arriba)",
+        (1, false) | (2, true) => " (abajo)",
+        _ => "",
+    };
+    let mut text = format!("Empieza en {buff}{place}: {why}.");
+    match duel {
+        Some(wr) if wr <= 0.485 => text.push_str(" Su jungla te gana al principio: no invadas y vigila tu otro buff."),
+        Some(wr) if wr >= 0.515 => text.push_str(" Le ganas al principio: con tu equipo puedes invadirle o robarle un buff."),
+        _ => {}
+    }
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +220,18 @@ mod tests {
 
     fn rates(v: &[(&str, f64)]) -> Vec<(String, f64)> {
         v.iter().map(|(r, x)| (r.to_string(), *x)).collect()
+    }
+
+    #[test]
+    fn inicio_de_jungla() {
+        let t = jungle_start(Some("Mana"), 1, None).unwrap();
+        assert!(t.starts_with("Empieza en azul (arriba)"));
+        let t = jungle_start(Some("Energy"), 1, Some(0.45)).unwrap();
+        assert!(t.starts_with("Empieza en rojo (abajo)") && t.contains("no invadas"));
+        let t = jungle_start(Some("None"), 2, Some(0.55)).unwrap();
+        assert!(t.starts_with("Empieza en rojo (arriba)") && t.contains("invadirle"));
+        assert!(jungle_start(Some("Mana"), 0, None).unwrap().starts_with("Empieza en azul:"));
+        assert_eq!(jungle_start(None, 1, None), None);
     }
 
     #[test]

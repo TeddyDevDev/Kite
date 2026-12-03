@@ -1,6 +1,6 @@
 # Kite — normas del proyecto
 
-Kite es un ayudante para League of Legends **ultra ligero, rápido y estable**, con estilo limpio (oscuro, tipo Blitz pero sin ruido).
+Kite es un ayudante para League of Legends **ultra ligero, rápido y estable**, con estilo limpio (oscuro, al estilo de las apps de Apple, sin ruido).
 Stack: **Rust + Slint** (renderer por software, sin navegador/WebView).
 
 ## 🚫 NORMAS ANTI-BAN (Vanguard / políticas de Riot) — NO NEGOCIABLES
@@ -42,7 +42,7 @@ Antes de añadir cualquier función, comprobar que cumple TODO esto. Si hay duda
 - `src/opgg.rs`: cliente del MCP oficial de OP.GG (`https://mcp-api.op.gg/mcp`), fuente de builds, counters y sinergias. Solo HTTP+JSON; no se instala nada de OP.GG. Respuestas en un formato de texto propio (`class X: campos` + `X(valores)`) que `parse_notation` convierte a JSON. Se cachea 12 h por campeón y línea en `%APPDATA%\Kite\opgg`. Nombres de campeón en MAYÚSCULAS_CON_GUIONES (LEE_SIN); se valida que `data.summary.id` sea el campeón pedido. `testdata/opgg_ahri_mid.txt` es una respuesta real para los tests.
 - `src/stats.rs`: tipos de build que consume la interfaz.
 - `src/draft.rs`: lógica del panel de draft (sin red ni interfaz, con tests): reparto de líneas de los rivales (`assign_roles`, por `role_rate` de OP.GG, respetando las que pone el usuario a mano), cambio manual con intercambio (`set_manual_role`), duelo de línea, mejores/peores picks y sinergias.
-- `ui/app.slint`: interfaz (cabecera con estado → héroe con arte del campeón y rol → runas → build → ajustes).
+- `ui/app.slint`: interfaz al estilo Apple (paleta oscura de macOS, controles segmentados, interruptor de iOS, tarjetas agrupadas). Todo el estado está en el global exportado `Ui` (Rust: `app.global::<Ui>()`). Responsive: < 760 px una columna (héroe → draft → runas → build); ancha con draft, dos columnas (tu campeón | draft); ancha sin draft, una columna centrada de 620 px como máximo. El `VerticalLayout` raíz tiene x/y/tamaño fijos para que la ventana no dependa del contenido (evita bucles de layout).
 - `assets/`: logo (monograma K) como `kite.ico` (icono del .exe, vía `build.rs` + winresource) y `kite-256.png` (icono de la ventana).
 - `instalar.bat`: compila en release, copia `Kite.exe` y crea accesos directos (solo hace falta una vez).
 - `src/updater.rs`: autoactualización. Si el código es más nuevo que `Kite.exe`, compila sin consola, renombra el .exe en marcha a `Kite.old.exe`, copia el nuevo y reinicia. Errores de compilación en `update.log`.
@@ -52,6 +52,7 @@ Antes de añadir cualquier función, comprobar que cumple TODO esto. Si hay duda
 - `main.rs` (`spawn_draft`) calcula en un hilo: primero con la caché (al instante) y luego descargando lo que falte por la sesión `Lane::Draft` de OP.GG (no frena la build ni la precarga).
 - Línea de los rivales: Kite la adivina; el usuario la cambia con los botones TOP/JG/MID/ADC/SUP. Las líneas puestas a mano se guardan por casilla (se mantienen si ese rival cambia de campeón) y los demás se recolocan solos.
 - Tu línea: la que enseña Kite arriba (selector de rol) o la asignada; en normales a ciegas, la principal de tu campeón.
+- Inicio de jungla (solo si juegas jungla): **pauta**, no estadística (no hay fuente pública por enfrentamiento). Buff azul si tu campeón usa maná (`partype` de `champion.json` de Data Dragon, cacheado por parche), rojo si no; arriba/abajo según tu lado (`team` de tu casilla: 1 azul, 2 rojo); y consejo según tu duelo con el jungla rival. Sin consultas extra: todo sale de datos ya cargados.
 - OP.GG solo da los 3 duelos más desiguales por campeón y unas pocas sinergias por línea: si un duelo no está, se dice "sin ventaja clara". Nunca se inventan datos.
 
 ## Importación de runas

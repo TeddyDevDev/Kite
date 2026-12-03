@@ -20,6 +20,8 @@ pub struct ItemInfo {
 pub struct DDragon {
     pub version: String,
     pub items: HashMap<i64, ItemInfo>,
+    /// Recurso de cada campeón (id de Riot -> "Mana", "Energy", "None"...)
+    pub resource: HashMap<i64, String>,
     dir: PathBuf,
 }
 
@@ -89,6 +91,16 @@ pub fn classify(item_json: &Value) -> HashMap<i64, ItemInfo> {
     out
 }
 
+/// Recurso de cada campeón a partir de champion.json.
+pub fn resources(champion_json: &Value) -> HashMap<i64, String> {
+    champion_json["data"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, c)| Some((c["key"].as_str()?.parse().ok()?, c["partype"].as_str()?.to_string())))
+        .collect()
+}
+
 impl DDragon {
     /// Carga (o descarga) los datos del parche actual en inglés.
     pub fn load() -> Option<Self> {
@@ -105,7 +117,15 @@ impl DDragon {
             }
         };
         let json: Value = serde_json::from_slice(&raw).ok()?;
-        Some(Self { version, items: classify(&json), dir })
+        // Campeones: solo se guarda el recurso (maná o no), para la pauta de inicio de jungla
+        let champ_path = dir.join("champion_en_US.json");
+        let champs = fs::read(&champ_path).ok().or_else(|| {
+            let b = http_get(&format!("{}/cdn/{version}/data/en_US/champion.json", cdn()))?;
+            let _ = fs::write(&champ_path, &b);
+            Some(b)
+        });
+        let resource = champs.and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| resources(&v)).unwrap_or_default();
+        Some(Self { version, items: classify(&json), resource, dir })
     }
 
     pub fn name(&self, id: i64) -> String {
@@ -148,6 +168,17 @@ pub fn decode_png_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recurso_de_campeones() {
+        let v = serde_json::json!({"data": {
+            "Lillia": {"key": "876", "partype": "Mana"},
+            "LeeSin": {"key": "64", "partype": "Energy"}
+        }});
+        let r = resources(&v);
+        assert_eq!(r[&876], "Mana");
+        assert_eq!(r[&64], "Energy");
+    }
     use serde_json::json;
 
     #[test]

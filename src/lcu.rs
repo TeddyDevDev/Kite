@@ -846,7 +846,8 @@ fn on_champ_select(
 }
 
 /// Campeones de la selección. De cada casilla solo se lee `cellId` (la posición en la lista),
-/// `championId` / `championPickIntent` y, en tu equipo, `assignedPosition`.
+/// `championId` / `championPickIntent` y, en tu equipo, `assignedPosition` (y `team` de tu
+/// casilla: tu lado del mapa).
 /// Nada de `summonerId`, `puuid`, `gameName` ni similares.
 fn draft_picks(session: &Value, data: &GameData) -> crate::draft::Picks {
     use crate::draft::{Pick, Picks};
@@ -872,6 +873,7 @@ fn draft_picks(session: &Value, data: &GameData) -> crate::draft::Picks {
         my_champion: my_pick.champion_id,
         my_name: my_pick.name,
         my_alias: my_pick.alias,
+        my_side: me.and_then(|p| p["team"].as_i64()).unwrap_or(0),
         // Aliados: lo que el cliente enseña (también lo que tienen marcado sin bloquear)
         allies: mine.iter().filter(|p| p["cellId"].as_i64() != my_cell).filter_map(|p| pick(p, true, true)).collect(),
         // Rivales: solo campeones ya visibles en el cliente
@@ -987,7 +989,7 @@ mod tests {
         let s = json!({
             "localPlayerCellId": 2,
             "myTeam": [
-                {"cellId": 2, "championId": 0, "championPickIntent": 103, "assignedPosition": "middle", "summonerId": 1},
+                {"cellId": 2, "championId": 0, "championPickIntent": 103, "assignedPosition": "middle", "team": 2, "summonerId": 1},
                 {"cellId": 0, "championId": 54, "assignedPosition": "top", "summonerId": 2, "puuid": "x"}
             ],
             "theirTeam": [
@@ -998,6 +1000,7 @@ mod tests {
         let p = draft_picks(&s, &data);
         assert_eq!(p.my_role, "middle");
         assert_eq!(p.my_champion, 103);
+        assert_eq!(p.my_side, 2);
         assert_eq!(p.allies.len(), 1);
         assert_eq!((p.allies[0].name.as_str(), p.allies[0].role.as_str()), ("Malphite", "top"));
         // Del rival solo cuentan los campeones visibles (nada de lo que tienen marcado)
